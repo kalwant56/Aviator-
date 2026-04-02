@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aviator with Wallet</title>
+  <style>
+    body {
+      margin:0; min-height:100vh;
+      display:flex; align-items:center; justify-content:center;
+      background:linear-gradient(135deg,#0f0f0f,#141414);
+      font-family:Arial,Helvetica,sans-serif;
+      color:#fff;
+    }
+    .game-box {
+      width:420px;
+      background:#181818;
+      padding:18px; border-radius:14px;
+      box-shadow:0 0 30px rgba(0,255,136,.12);
+    }
+    h1 { margin:0 0 8px 0; font-size:20px }
+    .controls { display:flex; gap:8px; align-items:center; margin-bottom:8px }
+    button { padding:8px 12px; border-radius:8px; border:0; cursor:pointer }
+    .start { background:#007bff; color:#fff }
+    .cashout { background:#28a745; color:#fff }
+    .canvas-container { position:relative; margin-top:8px }
+    canvas { display:block; background:#0e0e0e; border-radius:10px }
+    #plane {
+      position:absolute;
+      width:110px; height:auto;
+      z-index:5; 
+      pointer-events:none;
+      transition:left .12s linear, top .12s linear;
+    }
+    #status { font-size:13px; margin:6px 0 0 }
+    .wallet-box {
+      margin-top:10px;
+      display:flex; justify-content:space-between; align-items:center;
+    }
+    input[type="number"] {
+      width:80px; padding:4px;
+      border-radius:6px; border:1px solid #444;
+      background:#111; color:#fff;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-box">
+    <h1>✈️ Aviator Wallet Edition</h1>
+    <div class="controls">
+      <button id="startBtn" class="start">Start</button>
+      <button id="cashOutBtn" class="cashout" disabled>Cash Out</button>
+      <div style="margin-left:auto;font-weight:600" id="multiplier">1.00x</div>
+    </div>
+    <div class="canvas-container" style="width:360px">
+      <canvas id="graph" width="360" height="200"></canvas>
+      <img id="plane" src="a.png" alt="plane">
+    </div>
+    <div id="status"></div>
+    <div class="wallet-box">
+      <div>💰 Wallet: <span id="wallet">100</span> pts</div>
+      <div>Bet: <input type="number" id="betInput" value="10" min="1"></div>
+    </div>
+  </div>
+  <audio id="crashSound" src="https://www.soundjay.com/button/beep-07.wav"></audio>
+
+  <script>
+    const canvas = document.getElementById('graph');
+    const ctx = canvas.getContext('2d');
+    const planeImg = document.getElementById('plane');
+    const startBtn = document.getElementById('startBtn');
+    const cashOutBtn = document.getElementById('cashOutBtn');
+    const statusEl = document.getElementById('status');
+    const multiplierEl = document.getElementById('multiplier');
+    const crashSound = document.getElementById('crashSound');
+    const walletEl = document.getElementById('wallet');
+    const betInput = document.getElementById('betInput');
+
+    let wallet = 100;
+    walletEl.textContent = wallet;
+
+    const planeSize = 110; 
+    const yScale = 12;
+    const multiplierStep = 0.07;   // slower profit
+    const pointStepX = 4;          // slower movement
+    const speedIntervalMs = 150;   // slower update
+    const targetScreenX = 0.66;
+
+    let multiplier = 1.0;
+    let crashPoint = 0;
+    let worldTime = 0;
+    let points = [];
+    let offsetX = 0;
+    let intervalId = null;
+    let running = false, crashed = false, userCashedOut = false, bet=0;
+
+    const halfW = planeSize/2, halfH = planeSize*0.6/2;
+
+    function drawGrid() {
+      ctx.strokeStyle="#333"; ctx.lineWidth=0.5;
+      for(let x=0;x<canvas.width;x+=20){ ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,canvas.height);ctx.stroke();}
+      for(let y=0;y<canvas.height;y+=20){ ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke();}
+    }
+
+    function drawGraph() {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      drawGrid();
+      if(points.length===0) return;
+      ctx.beginPath();
+      const firstX = points[0].x - offsetX;
+      ctx.moveTo(firstX,canvas.height);
+      for(let p of points){ ctx.lineTo(p.x-offsetX,p.y);}
+      const lastX=points[points.length-1].x-offsetX;
+      ctx.lineTo(lastX,canvas.height); ctx.closePath();
+      ctx.fillStyle="rgba(0,255,136,.18)"; ctx.fill();
+      ctx.beginPath();
+      for(let i=0;i<points.length;i++){
+        let sx=points[i].x-offsetX,sy=points[i].y;
+        if(i===0) ctx.moveTo(sx,sy); else ctx.lineTo(sx,sy);
+      }
+      ctx.strokeStyle="#00ff88"; ctx.lineWidth=2; ctx.stroke();
+    }
+
+    function movePlaneTo(worldPoint){
+      const sx=worldPoint.x-offsetX;
+      const sy=worldPoint.y;
+      planeImg.style.left=Math.round(sx-halfW)+"px";
+      planeImg.style.top=Math.round(sy-halfH)+"px";
+    }
+
+    function startGame(){
+      bet=parseInt(betInput.value);
+      if(isNaN(bet)||bet<=0||bet>wallet){
+        alert("Invalid bet! Must be between 1 and your wallet balance.");
+        return;
+      }
+      wallet-=bet; walletEl.textContent=wallet;
+      multiplier=1.0; worldTime=0; points=[]; offsetX=0;
+      crashPoint=parseFloat((Math.random()*8+1.5).toFixed(2));
+      running=true; crashed=false; userCashedOut=false;
+      startBtn.disabled=true; cashOutBtn.disabled=false; statusEl.textContent="";
+      points.push({x:0,y:canvas.height-multiplier*yScale});
+      planeImg.style.display="block";
+      intervalId=setInterval(tick,speedIntervalMs);
+    }
+
+    function tick(){
+      multiplier+=multiplierStep;
+      worldTime++;
+      multiplierEl.textContent=multiplier.toFixed(2)+"x";
+      let newX=worldTime*pointStepX;
+      let newY=canvas.height-multiplier*yScale;
+      points.push({x:newX,y:newY});
+      const lastPointScreenX=newX-offsetX;
+      const desired=canvas.width*targetScreenX;
+      if(lastPointScreenX>desired){ offsetX=newX-desired; }
+      drawGraph();
+      movePlaneTo(points[points.length-1]);
+      if(multiplier>=crashPoint){ doCrash(); }
+    }
+
+    function doCrash(){
+      clearInterval(intervalId); running=false; crashed=true;
+      startBtn.disabled=false; cashOutBtn.disabled=true;
+      statusEl.innerHTML="💥 Plane crashed at "+crashPoint+"x! You lost "+bet+" pts.";
+      try{crashSound.play();}catch(e){}
+      flyDown();
+    }
+
+    function cashOut(){
+      if(!running||crashed||userCashedOut) return;
+      userCashedOut=true; cashOutBtn.disabled=true;
+      let profit=Math.floor(bet*multiplier);
+      wallet+=profit; walletEl.textContent=wallet;
+      statusEl.innerHTML="✅ Cashed out at "+multiplier.toFixed(2)+"x! Won "+profit+" pts!";
+      flyUp();
+    }
+
+    function flyDown(){
+      let top=parseInt(planeImg.style.top)||0;
+      function step(){
+        top+=6; planeImg.style.top=top+"px";
+        if(top<canvas.height+100) requestAnimationFrame(step);
+        else planeImg.style.display="none";
+      }
+      step();
+    }
+    function flyUp(){
+      let top=parseInt(planeImg.style.top)||0;
+      function step(){
+        top-=6; planeImg.style.top=top+"px";
+        if(top>-150) requestAnimationFrame(step);
+        else planeImg.style.display="none";
+      }
+      step();
+    }
+
+    startBtn.onclick=startGame;
+    cashOutBtn.onclick=cashOut;
+    drawGrid();
+  </script>
+</body>
+</html>
